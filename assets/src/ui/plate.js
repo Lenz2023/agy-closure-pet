@@ -52,6 +52,7 @@ export function createPlate(deps) {
   var settings = deps.settings
   var pet = deps.pet
   var size = deps.size
+  var host = deps.host
   var container = deps.container
 
   var el = null
@@ -71,7 +72,7 @@ export function createPlate(deps) {
 
   function createSeg() {
     var wrap = document.createElement('span')
-    wrap.style.cssText = 'display:inline-flex;align-items:center;gap:' + PLATE_SEGMENT_GAP + 'px;white-space:nowrap'
+    wrap.style.cssText = 'display:inline-flex;flex:0 0 auto;max-width:100%;align-items:center;gap:' + PLATE_SEGMENT_GAP + 'px'
     var dot = document.createElement('span')
     dot.style.cssText = [
       'display:inline-block',
@@ -81,7 +82,7 @@ export function createPlate(deps) {
       'background:' + palette.idle,
     ].join(';')
     var text = document.createElement('span')
-    text.style.cssText = 'color:' + palette.text + ';white-space:nowrap'
+    text.style.cssText = 'color:' + palette.text + ';min-width:0;overflow-wrap:anywhere'
     wrap.appendChild(dot)
     wrap.appendChild(text)
     return { wrap: wrap, dot: dot, text: text }
@@ -99,7 +100,7 @@ export function createPlate(deps) {
       'z-index:2147482001',
       'pointer-events:none', 'user-select:none',
       'width:max-content',
-      'max-width:' + PLATE_MAX_ROW_WIDTH + 'px',
+      'max-width:min(' + PLATE_MAX_ROW_WIDTH + 'px,calc(100vw - 16px))',
       'font-family:ui-monospace,"Cascadia Mono",Consolas,monospace',
       'font-size:' + PLATE_FONT_SIZE + 'px',
       'line-height:' + PLATE_LINE_HEIGHT + 'px',
@@ -124,7 +125,6 @@ export function createPlate(deps) {
     el.appendChild(boxEl)
     ;(container || document.body).appendChild(el)
     applyPalette()
-    render(null)
   }
 
   function applyPalette() {
@@ -142,12 +142,13 @@ export function createPlate(deps) {
     theme = next
     palette = PALETTES[theme]
     applyPalette()
-    render(lastSample)
+    if (shouldPoll()) render(lastSample)
   }
 
   function render(sample) {
     if (!el) return
-    var segments = buildSegments(sample)
+    var segments = buildSegments(sample, settings.plateMetrics)
+    el.style.display = segments.length ? 'block' : 'none'
     var seen = {}
     for (var i = 0; i < segments.length; i++) {
       var seg = segments[i]
@@ -169,6 +170,16 @@ export function createPlate(deps) {
       if (stale.wrap.parentNode) stale.wrap.parentNode.removeChild(stale.wrap)
       delete segNodes[key]
     })
+    refreshPosition()
+  }
+
+  function verticalClearance() {
+    if (settings.plate !== true || settings.platePositionLocked !== true || !el || el.style.display !== 'block') return 0
+    return el.offsetHeight ? el.offsetHeight + GAP : 0
+  }
+
+  function refreshPosition() {
+    if (verticalClearance()) deps.constrainPet()
     position()
   }
 
@@ -180,13 +191,17 @@ export function createPlate(deps) {
     if (!w || !h) return
 
     var wantsTop = settings.platePosition === 'top'
-    var top = wantsTop ? pet.pos.y - h - GAP : pet.pos.y + s.h + GAP
-    if (wantsTop && top < 8) top = pet.pos.y + s.h + GAP
-    if (!wantsTop && top + h > window.innerHeight - 8) top = pet.pos.y - h - GAP
-
     var left = pet.pos.x + s.w / 2 - w / 2
     left = Math.max(8, Math.min(left, window.innerWidth - w - 8))
-    top = Math.max(8, Math.min(top, window.innerHeight - h - 8))
+    var top = wantsTop ? -h - GAP : s.h + GAP
+    if (el.parentNode === host) {
+      left -= Math.round(pet.pos.x)
+    } else {
+      top += pet.pos.y
+      if (wantsTop && top < 8) top = pet.pos.y + s.h + GAP
+      if (!wantsTop && top + h > window.innerHeight - 8) top = pet.pos.y - h - GAP
+      top = Math.max(8, Math.min(top, window.innerHeight - h - 8))
+    }
     var next = { left: Math.round(left), top: Math.round(top) }
     if (lastPos && lastPos.left === next.left && lastPos.top === next.top) return
     lastPos = next
@@ -196,6 +211,7 @@ export function createPlate(deps) {
 
   function shouldPoll() {
     if (settings.plate !== true) return false
+    if (settings.plateMetrics?.length === 0) return false
     if (!running) return false
     if (document.hidden) return false
     try { if (document.documentElement.hasAttribute('data-dsh-idle-crt')) return false } catch (err) {}
@@ -204,11 +220,14 @@ export function createPlate(deps) {
 
   function show() {
     ensure()
-    if (el.style.display !== 'block') {
-      el.style.display = 'block'
+    var locked = settings.platePositionLocked === true
+    var parent = locked ? host : (container || document.body)
+    if (el.parentNode !== parent) {
+      parent.appendChild(el)
+      el.style.position = locked ? 'absolute' : 'fixed'
       lastPos = null
     }
-    position()
+    render(lastSample)
   }
 
   function hide() {
@@ -219,7 +238,7 @@ export function createPlate(deps) {
 
   function abortInflight() {
     if (inflight) {
-      try { inflight.abort() } catch (err) {}
+      try { inflight.controller?.abort() } catch (err) {}
       inflight = null
     }
   }
@@ -228,25 +247,37 @@ export function createPlate(deps) {
     if (timer) { clearInterval(timer); timer = 0 }
   }
 
-  async function poll() {
-    if (!shouldPoll() || inflight) return
+  function readSample() {
+    if (inflight) return inflight.promise
     var controller = typeof AbortController === 'function' ? new AbortController() : null
-    inflight = controller
+    var request = { controller: controller, promise: null }
+    inflight = request
     var timeout = controller ? setTimeout(function () { try { controller.abort() } catch (err) {} }, FETCH_TIMEOUT_MS) : 0
-    try {
-      var res = await fetch(HARDWARE_PATH, { cache: 'no-store', signal: controller ? controller.signal : undefined })
-      if (!res || !res.ok) throw new Error('HTTP ' + ((res && res.status) || 0))
-      var data = await res.json()
-      if (!data || data.ok !== true) throw new Error('bad payload')
-      lastSample = data
-      lastError = null
-      render(data)
-    } catch (err) {
-      lastError = String((err && err.message) || err)
-    } finally {
-      if (timeout) clearTimeout(timeout)
-      if (inflight === controller) inflight = null
-    }
+    request.promise = (async function () {
+      try {
+        var res = await fetch(HARDWARE_PATH, { cache: 'no-store', signal: controller?.signal })
+        if (!res || !res.ok) throw new Error('HTTP ' + ((res && res.status) || 0))
+        var data = await res.json()
+        if (!data || data.ok !== true) throw new Error('bad payload')
+        if (inflight !== request) return null
+        lastSample = data
+        lastError = null
+        if (shouldPoll()) render(data)
+        deps.onSample?.(data)
+        return data
+      } catch (err) {
+        if (inflight === request) lastError = String((err && err.message) || err)
+        return null
+      } finally {
+        if (timeout) clearTimeout(timeout)
+        if (inflight === request) inflight = null
+      }
+    })()
+    return request.promise
+  }
+
+  function poll() {
+    if (shouldPoll()) readSample()
   }
 
   function sync() {
@@ -348,6 +379,7 @@ export function createPlate(deps) {
       active: !!(el && el.style.display === 'block'),
       enabled: settings.plate === true,
       position: settings.platePosition || 'bottom',
+      positionLocked: settings.platePositionLocked === true,
       theme: theme,
       running: running,
       lastError: lastError,
@@ -360,9 +392,11 @@ export function createPlate(deps) {
     pause: pause,
     resume: resume,
     follow: follow,
+    verticalClearance: verticalClearance,
     applySettings: applySettings,
     dispose: dispose,
     debug: debug,
+    readSample: readSample,
     getSample: function () { return lastSample },
   }
 }

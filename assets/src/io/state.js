@@ -3,6 +3,7 @@
 
 import { PREFIX, SIZE_MIN, SIZE_MAX, BUBBLE_SCALE_MIN, BUBBLE_SCALE_MAX, SNAP_STRENGTH_MIN, SNAP_STRENGTH_MAX } from '../core/env.js'
 import { HAPPY_CHANCE } from '../anim/library.js'
+import { normalizePlateMetrics } from '../shared/protocol.js'
 
 export function createState(deps) {
   var runtime = deps.runtime
@@ -16,6 +17,8 @@ export function createState(deps) {
   var applyOpacity = deps.applyOpacity
   var applyPlate = deps.applyPlate
   var isBubbleShown = deps.isBubbleShown
+  var getPendingInteractions = deps.getPendingInteractions
+  var showApproval = deps.showApproval
 
   var pollTimer = 0
   var pollTimerMs = 0
@@ -40,6 +43,20 @@ export function createState(deps) {
     var prev = lastState
     lastState = s
     runtime.setSnapshot(s)
+
+    if (showApproval) {
+      var approvals = Array.isArray(s.pendingApprovals) ? s.pendingApprovals : []
+      var interactions
+      try { interactions = getPendingInteractions?.() } catch (err) {}
+      if (interactions && typeof interactions.get === 'function') {
+        approvals = approvals.filter(function (approval) {
+          var interaction = interactions.get(approval.sessionId)
+          return interaction?.kind === 'approval' && interaction.answerable !== false
+            && (!approval.callId || !interaction.callId || approval.callId === interaction.callId)
+        })
+      }
+      showApproval(approvals[0], approvals.length)
+    }
 
     var mode = s.work && s.work.mode
     var low = !!(s.balance && s.balance.low)
@@ -125,6 +142,8 @@ export function createState(deps) {
         if (isFinite(Number(s.idleChatterChance))) settings.idleChatterChance = Math.min(1, Math.max(0, Number(s.idleChatterChance)))
         if (typeof s.plate === 'boolean') settings.plate = s.plate
         if (s.platePosition === 'top' || s.platePosition === 'bottom') settings.platePosition = s.platePosition
+        if (typeof s.platePositionLocked === 'boolean') settings.platePositionLocked = s.platePositionLocked
+        if (Array.isArray(s.plateMetrics)) settings.plateMetrics = normalizePlateMetrics(s.plateMetrics)
         if (s.dialogues && typeof s.dialogues === 'object') settings.dialogues = s.dialogues
         settings.hostLoaded = true
         layout()

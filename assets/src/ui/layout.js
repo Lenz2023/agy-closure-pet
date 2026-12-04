@@ -11,16 +11,27 @@ export function createLayout(deps) {
   var canvas = deps.canvas
   var settings = deps.settings
   var pet = deps.pet
+  var plateClearance = deps.plateClearance
 
   function size() {
     return { w: host.offsetWidth || 0, h: host.offsetHeight || 0 }
   }
 
+  function verticalBounds(height) {
+    var room = window.innerHeight - height
+    var clearance = plateClearance ? plateClearance() : 0
+    if (!clearance) return { min: 0, max: Math.max(0, room) }
+    // 窗口太矮时优先保留完整挂牌，桌宠可在另一端被裁切。
+    if (settings.platePosition === 'top') return { min: clearance, max: Math.max(clearance, room) }
+    var maxY = room - clearance
+    return { min: Math.min(0, maxY), max: maxY }
+  }
+
   function clampPos(x, y) {
     var s = size()
     var maxX = Math.max(0, window.innerWidth - s.w)
-    var maxY = Math.max(0, window.innerHeight - s.h)
-    return { x: Math.min(Math.max(0, x), maxX), y: Math.min(Math.max(0, y), maxY) }
+    var yBounds = verticalBounds(s.h)
+    return { x: Math.min(Math.max(0, x), maxX), y: Math.min(Math.max(yBounds.min, y), yBounds.max) }
   }
 
   function applyPosition() {
@@ -112,6 +123,7 @@ export function createLayout(deps) {
 
   function settle() {
     var s = size()
+    var yBounds = verticalBounds(s.h)
     var h = null
     var v = null
     // 吸附范围按“身体边缘离屏幕边有多近”算，而不是中心点：
@@ -121,12 +133,13 @@ export function createLayout(deps) {
     var zoneY = Math.max(0, window.innerHeight / 4 - s.h / 2) * snapFactor()
     if (pet.pos.x < zoneX) h = 'left'
     else if (pet.pos.x + s.w > window.innerWidth - zoneX) h = 'right'
-    if (pet.pos.y < zoneY) v = 'top'
-    else if (pet.pos.y + s.h > window.innerHeight - zoneY) v = 'bottom'
+    if (pet.pos.y - yBounds.min < zoneY) v = 'top'
+    else if (yBounds.max - pet.pos.y < zoneY) v = 'bottom'
 
     var targetX = h === 'left' ? MARGIN : h === 'right' ? window.innerWidth - s.w - MARGIN : pet.pos.x
     var targetY = v === 'top' ? MARGIN : v === 'bottom' ? window.innerHeight - s.h - MARGIN : pet.pos.y
-    host.style.transition = 'left .22s cubic-bezier(.34,1.56,.64,1), top .22s cubic-bezier(.34,1.56,.64,1), opacity .35s ease'
+    var topEasing = settings.plate && settings.platePositionLocked ? 'ease' : 'cubic-bezier(.34,1.56,.64,1)'
+    host.style.transition = 'left .22s cubic-bezier(.34,1.56,.64,1), top .22s ' + topEasing + ', opacity .35s ease'
     pet.pos = clampPos(targetX, targetY)
     pet.anchor = { h: h, v: v }
     resolveFlip()

@@ -23,6 +23,31 @@ export const BUBBLE_SCALE_BASE = 100 // 100% = 气泡排版的基准尺寸，缩
 export const SNAP_STRENGTH_MIN = 0
 export const SNAP_STRENGTH_MAX = 200
 
+export const PLATE_METRIC_GROUPS = [
+  { label: 'CPU', metrics: [
+    ['cpuUsage', '总占用'], ['cpuBusiest', '最忙逻辑核占用'],
+    ['cpuClock', '频率（系统报告）'], ['cpuThreads', '逻辑处理器数'], ['cpuModel', '型号'],
+  ] },
+  { label: '内存', metrics: [
+    ['ramPercent', '占用率'], ['ramUsed', '已用 / 总量'],
+    ['ramAvailable', '可用容量'], ['ramTotal', '总容量'],
+  ] },
+  { label: 'GPU', metrics: [
+    ['gpuUsage', '核心占用'], ['gpuVramPercent', '显存占用率'], ['gpuVram', '已用 / 总显存'],
+    ['gpuTemp', '温度'], ['gpuClock', '核心频率'], ['gpuMemClock', '显存频率'],
+    ['gpuMemActivity', '显存读写活跃度'], ['gpuPower', '功耗'],
+    ['gpuPowerLimit', '功耗上限'], ['gpuFan', '风扇转速百分比'],
+    ['gpuState', '性能状态'], ['gpuModel', '型号'],
+  ] },
+]
+export const PLATE_METRIC_IDS = PLATE_METRIC_GROUPS.flatMap(({ metrics }) => metrics.map(([id]) => id))
+export const DEFAULT_PLATE_METRICS = Object.freeze(['cpuUsage', 'ramPercent', 'gpuUsage'])
+
+export function normalizePlateMetrics(metrics) {
+  if (!Array.isArray(metrics)) return DEFAULT_PLATE_METRICS
+  return PLATE_METRIC_IDS.filter((id) => metrics.includes(id))
+}
+
 // 设置页低频项
 export const LOW_THRESHOLD_DEFAULT = 10
 export const IDLE_CHATTER_MINUTES_DEFAULT = 10
@@ -72,6 +97,8 @@ export const SETTINGS_DEFAULTS = Object.freeze({
   // 硬件状态挂牌：默认关闭；位置默认在桌宠下方。
   plate: false,
   platePosition: 'bottom',
+  platePositionLocked: false,
+  plateMetrics: DEFAULT_PLATE_METRICS,
   dialogues: {},
 })
 
@@ -112,6 +139,8 @@ export function normalizeSettings(raw, base) {
   if (Number.isFinite(idleChatterChance)) out.idleChatterChance = Math.min(1, Math.max(0, idleChatterChance))
   if (typeof raw.plate === 'boolean') out.plate = raw.plate
   if (raw.platePosition === 'top' || raw.platePosition === 'bottom') out.platePosition = raw.platePosition
+  if (typeof raw.platePositionLocked === 'boolean') out.platePositionLocked = raw.platePositionLocked
+  if (Array.isArray(raw.plateMetrics)) out.plateMetrics = normalizePlateMetrics(raw.plateMetrics)
   if (raw.dialogues && typeof raw.dialogues === 'object') {
     out.dialogues = { ...normalizeDialogues(out.dialogues), ...normalizeDialogues(raw.dialogues) }
   }

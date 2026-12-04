@@ -13,7 +13,10 @@ function fakeOs() {
   return {
     cpus() {
       tick += 100
-      return [{ times: { user: tick, nice: 0, sys: tick, idle: tick * 4, irq: 0 } }]
+      return [
+        { speed: 3600, model: ' Test CPU ', times: { user: tick, sys: tick, idle: tick * 4 } },
+        { speed: 4000, model: ' Test CPU ', times: { user: tick * 4, sys: tick, idle: tick } },
+      ]
     },
     totalmem: () => 16 * GB,
     freemem: () => 4 * GB,
@@ -49,7 +52,7 @@ test('percentOf 缺项与非法分母返回 null', () => {
 
 test('parseGpuCsv：跳过坏行，MiB 转字节', () => {
   const gpus = parseGpuCsv([
-    '0, NVIDIA RTX 4060, 35, 2900, 8192, 65',
+    '0, NVIDIA RTX 4060, 35, 2900, 8192, 65, 2000, 7201, 53.4, 115, [N/A], 21, P2',
     '1, NVIDIA RTX 4060, 0, [N/A], 8192, [N/A]',
     '',
     'garbage',
@@ -58,6 +61,7 @@ test('parseGpuCsv：跳过坏行，MiB 转字节', () => {
   assert.deepEqual(gpus[0], {
     index: 0, name: 'NVIDIA RTX 4060', usage: 35,
     memUsed: 2900 * 1024 * 1024, memTotal: 8192 * 1024 * 1024, temp: 65,
+    clock: 2000, memClock: 7201, power: 53.4, powerLimit: 115, fan: null, memActivity: 21, state: 'P2',
   })
   assert.equal(gpus[1].memUsed, null)
   assert.equal(gpus[1].temp, null)
@@ -71,12 +75,27 @@ test('sample()：固定形状，GPU 结果缓存/单飞', async () => {
   const sample = await sampler.sample()
   assert.equal(sample.ok, true)
   assert.equal(typeof sample.cpu, 'number')
+  assert.deepEqual(sample.cpuDetail, { busiest: 83.3, clock: 3800, threads: 2, model: 'Test CPU' })
   assert.equal(sample.mem.total, 16 * GB)
   assert.equal(sample.gpus.length, 1)
   assert.equal(sample.gpus[0].temp, 65)
   await sampler.sample()
   assert.equal(exec.calls.length, 1, 'GPU 应命中 2s 缓存')
   assert.equal(sampler.debug().gpuCount, 1)
+})
+
+test('采样扩展字段不受旧驱动支持时，退回基础 GPU 字段', async () => {
+  const sampler = createHardwareSampler({
+    os: fakeOs(),
+    execFile(_cmd, [query], _opts, callback) {
+      if (query.includes('power.draw')) callback(new Error('failed'), 'Field "power.draw" is not a valid field to query.')
+      else callback(null, '0, GPU, 20, 100, 200, 30')
+    },
+  })
+  const data = await sampler.sample()
+  assert.equal(data.gpuError, null)
+  assert.equal(data.gpus[0].usage, 20)
+  assert.equal(data.gpus[0].power, undefined)
 })
 
 test('sample()：nvidia-smi 超时进入 60s 退避，不再重复 fork', async () => {

@@ -10,6 +10,7 @@ export function makeFactory() {
   return function factory(require) {
     var React = require('react')
     var current = null
+    var getPendingInteractions
 
     function PetLayer() {
       var ref = React.useRef(null)
@@ -21,7 +22,7 @@ export function makeFactory() {
         // display:contents：不参与布局，子元素（position:fixed 的桌宠）仍相对视口
         mountEl.style.cssText = 'display:contents'
         node.appendChild(mountEl)
-        current = startPet(mountEl)
+        current = startPet(mountEl, getPendingInteractions)
 
         return function () {
           var dispose = current
@@ -44,6 +45,10 @@ export function makeFactory() {
     return {
       inject: ['slots'],
       apply(ctx) {
+        getPendingInteractions = function () {
+          var uiSession = typeof ctx.get === 'function' ? ctx.get('uiSession') : ctx.uiSession
+          return uiSession?.pendingInteractions?.getSnapshot()
+        }
         ctx.slots.inject('shell.overlay', function () {
           return ctx.slots.register({
             name: 'shell.overlay',

@@ -6,11 +6,11 @@ import { createState } from '../assets/src/io/state.js'
 
 const noop = () => {}
 
-test('宿主配置恢复硬件挂牌开关与位置，并通知挂牌', async () => {
+test('宿主配置恢复硬件挂牌开关、位置及锁定状态，并通知挂牌', async () => {
   globalThis.fetch = () => Promise.resolve({
     ok: true,
     json: () => Promise.resolve({
-      settings: { plate: true, platePosition: 'top' },
+      settings: { plate: true, platePosition: 'top', platePositionLocked: true, plateMetrics: ['ramUsed', 'gpuPower'] },
     }),
   })
   const settings = { ...SETTINGS_DEFAULTS }
@@ -32,5 +32,7 @@ test('宿主配置恢复硬件挂牌开关与位置，并通知挂牌', async ()
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.equal(settings.plate, true)
   assert.equal(settings.platePosition, 'top')
+  assert.equal(settings.platePositionLocked, true)
+  assert.deepEqual(settings.plateMetrics, ['ramUsed', 'gpuPower'])
   assert.equal(applied, 1)
 })

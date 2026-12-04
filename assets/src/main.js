@@ -30,6 +30,7 @@ import {
   STARTUP_DELAY, log, warn,
 } from './core/env.js'
 import { settings, saveSettings } from './core/settings.js'
+import { normalizePlateMetrics } from './shared/protocol.js'
 import { HIT_MASK_W, HIT_MASK_H, HIT_GROW, HIT_FORMS, buildHitMask, maskHit } from './render/hit-test.js'
 import { ANIMATION_NAMES, CLIPS } from './anim/library.js'
 import { createAudio } from './audio.js'
@@ -53,7 +54,7 @@ import { createVideoPlayer } from './render/video-player.js'
 import { createState } from './io/state.js'
 import { createVoice } from './voice.js'
 
-export function startPet(mountContainer) {
+export function startPet(mountContainer, getPendingInteractions) {
   if (window.__dshClosurePet) {
     // 热启用/重复挂载：先把上一实例收干净，避免旧实例挡住新实例。
     try { if (typeof window.__dshClosurePet.dispose === 'function') window.__dshClosurePet.dispose() } catch (err) {}
@@ -127,7 +128,10 @@ export function startPet(mountContainer) {
   // ————————————————————— 位置 / 吸附 / 翻转 —————————————————————
   // 实现在 ui/layout.js（工厂）；这里解构出来，保持调用点不变。
   // 翻转与透明度作用在 stage 上：视频节点在 stage 内，一并镜像。
-  var layoutUi = createLayout({ host: host, canvas: stage, settings: settings, pet: pet })
+  var layoutUi = createLayout({
+    host: host, canvas: stage, settings: settings, pet: pet,
+    plateClearance: function () { return plateApi ? plateApi.verticalClearance() : 0 },
+  })
   var size = layoutUi.size
   var clampPos = layoutUi.clampPos
   var applyPositionRaw = layoutUi.applyPosition
@@ -227,6 +231,13 @@ export function startPet(mountContainer) {
   var plateApi = null
   function applyPlate() { if (plateApi) plateApi.applySettings() }
   function followPlate() { if (plateApi) plateApi.follow() }
+  function constrainPetForPlate() {
+    if (!pet.pos) return
+    var pos = clampPos(pet.pos.x, pet.pos.y)
+    if (pos.x === pet.pos.x && pos.y === pet.pos.y) return
+    pet.pos = pos
+    applyPositionRaw()
+  }
 
   // ————————————————————— 交互：点击 / 拖拽 / 右键 —————————————————————
   // 实现在 input/drag.js；监听在组合阶段注册。
@@ -237,7 +248,11 @@ export function startPet(mountContainer) {
   function onResize() {
     if (window.__dshClosurePet.phase !== 'running') return
     clearTimeout(resizeTimer)
-    resizeTimer = setTimeout(function () { layout(); repositionForAnchor() }, 200)
+    resizeTimer = setTimeout(function () {
+      layout()
+      repositionForAnchor()
+      if (panelUi) panelUi.reposition()
+    }, 200)
   }
   window.addEventListener('resize', onResize)
 
@@ -331,6 +346,8 @@ export function startPet(mountContainer) {
     layout: layout, repositionForAnchor: repositionForAnchor, applyOpacity: applyOpacity,
     hideBubble: hideBubble, refreshBubble: refreshBubble, audioEnsure: audioEnsure, loadSounds: loadSounds, playSound: playSound,
     size: size, pet: pet, resetPosition: resetPosition, applyPlate: applyPlate,
+    readPlateSample: function () { return plateApi.readSample() },
+    getPlateSample: function () { return plateApi.getSample() },
   })
   // 浮动 UI（气泡 / 挂牌）放进桌宠的挂载容器，和桌宠共享 stacking context；
   // 不要再 append 到 body，否则会越过 DSH 设置页的层级。
@@ -343,10 +360,15 @@ export function startPet(mountContainer) {
   stickerApi = createSticker({
     getState: function () { return stateApi ? stateApi.getState() : null }, pet: pet, size: size, settings: settings,
   })
-  plateApi = createPlate({ settings: settings, pet: pet, size: size, container: petOverlayRoot })
+  plateApi = createPlate({
+    settings: settings, pet: pet, size: size, host: host, container: petOverlayRoot,
+    constrainPet: constrainPetForPlate,
+    onSample: function (sample) { panelUi.updatePlateMetrics(sample) },
+  })
   stateApi = createState({
     runtime: runtime,
     refreshBubble: refreshBubble, playSound: playSound,
+    showApproval: bubbleApi.approval, getPendingInteractions: getPendingInteractions,
     scheduleStartup: scheduleStartup,
     settings: settings, saveSettings: saveSettings,
     layout: layout, repositionForAnchor: repositionForAnchor,
@@ -384,7 +406,18 @@ export function startPet(mountContainer) {
         segments: function () { return [] },
         openPanel: openPanel,
         closePanel: closePanel,
-        get settings() { return { mirror: settings.mirror, size: settings.size, bubble: settings.bubble, bubbleScale: settings.bubbleScale, bubbleTiers: settings.bubbleTiers, snapStrength: settings.snapStrength, opacity: settings.opacity, sound: settings.sound, volume: settings.volume, lowThreshold: settings.lowThreshold, idleChatterMinutes: settings.idleChatterMinutes, idleChatterChance: settings.idleChatterChance, plate: settings.plate, platePosition: settings.platePosition, dialogues: settings.dialogues || {} } },
+        get settings() {
+          return {
+            mirror: settings.mirror, size: settings.size, bubble: settings.bubble,
+            bubbleScale: settings.bubbleScale, bubbleTiers: settings.bubbleTiers,
+            snapStrength: settings.snapStrength, opacity: settings.opacity,
+            sound: settings.sound, volume: settings.volume, lowThreshold: settings.lowThreshold,
+            idleChatterMinutes: settings.idleChatterMinutes, idleChatterChance: settings.idleChatterChance,
+            plate: settings.plate, platePosition: settings.platePosition, platePositionLocked: settings.platePositionLocked,
+            plateMetrics: settings.plateMetrics.slice(),
+            dialogues: settings.dialogues || {},
+          }
+        },
         setSettings: function (patch, persist) {
           if (patch) {
             if (patch.mirror) settings.mirror = patch.mirror
@@ -410,6 +443,8 @@ export function startPet(mountContainer) {
             if (patch.idleChatterChance !== undefined) settings.idleChatterChance = Math.min(1, Math.max(0, Number(patch.idleChatterChance)))
             if (typeof patch.plate === 'boolean') settings.plate = patch.plate
             if (patch.platePosition === 'top' || patch.platePosition === 'bottom') settings.platePosition = patch.platePosition
+            if (typeof patch.platePositionLocked === 'boolean') settings.platePositionLocked = patch.platePositionLocked
+            if (Array.isArray(patch.plateMetrics)) settings.plateMetrics = normalizePlateMetrics(patch.plateMetrics)
             if (patch.idleChatterMinutes !== undefined || patch.idleChatterChance !== undefined) {
               runtime.setIdleChatterConfig(settings.idleChatterMinutes, settings.idleChatterChance)
             }

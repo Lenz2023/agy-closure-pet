@@ -19,7 +19,16 @@ function makeRoot(routes, cleanups) {
     on(ev, fn) { (handlers[ev] || (handlers[ev] = [])).push(fn); return () => {} },
     effect(fn) { cleanups.push(fn()) },
     webServer: { register(route) { routes.push(route); return () => {} } },
-    get(service) { return service === 'connection' ? { requestRejection: () => false } : null },
+    get(service) {
+      if (service === 'connection') return { requestRejection: () => false }
+      if (service === 'workspaceRegistry') {
+        return { list: () => [{ title: '插件开发', sessionIds: ['session-a'] }] }
+      }
+      if (service === 'sessionTitle') {
+        return { get: (session) => session.id === 'session-a' ? { title: '修复挂牌' } : null }
+      }
+      return null
+    },
   }
 }
 
@@ -64,7 +73,7 @@ test('apply() 注册事件与全部路由', async (t) => {
   })
 
   // 事件订阅
-  for (const ev of ['session/event', 'agent/assistant-stream', 'tools/result', 'agent/error', 'agent/status']) {
+  for (const ev of ['session/event', 'session/disposed', 'agent/assistant-stream', 'tools/result', 'agent/error', 'agent/status']) {
     assert.ok(root.handlers[ev] && root.handlers[ev].length === 1, 'missing event ' + ev)
   }
 
@@ -147,4 +156,33 @@ test('apply() 注册事件与全部路由', async (t) => {
   root.handlers['agent/assistant-stream'][0]({ frame: { type: 'start' } })
   const state3 = JSON.parse((await callRoute(routes, '/dsh-closure/state', 'GET')).body)
   assert.equal(state3.work.mode, 'thinking')
+
+  // 审核请求以调用 ID 关联具体内容，会话之间独立结算。
+  const firstSession = { id: 'session-a' }
+  const secondSession = { id: 'session-b', header: { cwd: 'D:/Projects/sandbox' } }
+  const onEvent = (session, type, data) => root.handlers['session/event'][0](session, { type, data })
+  const approvals = async () => JSON.parse((await callRoute(routes, '/dsh-closure/state', 'GET')).body).pendingApprovals
+  onEvent(firstSession, 'tool/call', {
+    callId: 'call-a', name: 'bash', arguments: '{"command":"git status --short"}',
+  })
+  onEvent(firstSession, 'approval/asked', {
+    id: 'review-a', callId: 'call-a', toolName: 'bash', reason: '需要确认执行',
+  })
+  onEvent(secondSession, 'session/title', { title: '检查配置' })
+  onEvent(secondSession, 'tool/call', {
+    callId: 'call-b', name: 'apply_patch',
+    arguments: JSON.stringify({ input: '*** Update File: settings.json\n@@\n+private-value\n*** End Patch' }),
+  })
+  onEvent(secondSession, 'approval/asked', { id: 'review-b', callId: 'call-b', toolName: 'apply_patch' })
+  assert.deepEqual(await approvals(), [
+    { id: 'review-a', sessionId: 'session-a', callId: 'call-a', workspace: '插件开发',
+      session: '修复挂牌', tool: 'bash', detail: 'git status --short', reason: '需要确认执行' },
+    { id: 'review-b', sessionId: 'session-b', callId: 'call-b', workspace: 'sandbox',
+      session: '检查配置', tool: 'apply_patch', detail: 'settings.json', reason: '' },
+  ])
+  onEvent(secondSession, 'approval/decided', { id: 'review-b', outcome: 'rejected' })
+  onEvent(secondSession, 'turn/end', {})
+  assert.deepEqual((await approvals()).map(({ id }) => id), ['review-a'])
+  root.handlers['session/disposed'][0](firstSession)
+  assert.deepEqual(await approvals(), [])
 })

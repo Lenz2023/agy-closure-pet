@@ -28,6 +28,8 @@ test('宿主配置加载后 saveSettings 提交完整低频配置', () => {
   settings.idleChatterChance = 0.4
   settings.plate = true
   settings.platePosition = 'top'
+  settings.platePositionLocked = true
+  settings.plateMetrics = ['cpuBusiest', 'gpuPower']
   saveSettings(true)
   assert.equal(calls.length, 1)
   assert.deepEqual(calls[0].settings.dialogues, { idle: ['用户文本'] })
@@ -35,4 +37,6 @@ test('宿主配置加载后 saveSettings 提交完整低频配置', () => {
   assert.equal(calls[0].settings.idleChatterChance, 0.4)
   assert.equal(calls[0].settings.plate, true)
   assert.equal(calls[0].settings.platePosition, 'top')
+  assert.equal(calls[0].settings.platePositionLocked, true)
+  assert.deepEqual(calls[0].settings.plateMetrics, ['cpuBusiest', 'gpuPower'])
 })

@@ -36,6 +36,8 @@ const { createBubble } = await import('../assets/src/ui/bubble.js')
 const { createSticker } = await import('../assets/src/ui/sticker.js')
 const { createState } = await import('../assets/src/io/state.js')
 const { createDrag } = await import('../assets/src/input/drag.js')
+const { createLayout } = await import('../assets/src/ui/layout.js')
+const { createPlate } = await import('../assets/src/ui/plate.js')
 
 const noop = () => {}
 const pet = { pos: { x: 100, y: 100 }, anchor: { h: 'left', v: 'bottom' }, flipped: false }
@@ -55,6 +57,78 @@ test('设置面板工厂：API 与初始状态', () => {
   assert.equal(typeof panel.contains, 'function')
   assert.equal(panel.isOpen(), false)
   assert.equal(panel.contains({}), false)
+})
+
+test('固定挂牌在所选一侧贴边，关闭锁定后恢复自动换边', async (t) => {
+  function makeNode() {
+    return {
+      style: {}, childNodes: [], offsetWidth: 120, offsetHeight: 24,
+      setAttribute: noop,
+      appendChild(node) { this.insertBefore(node, null) },
+      insertBefore(node, before) {
+        if (node.parentNode) node.parentNode.removeChild(node)
+        this.childNodes.splice(before ? this.childNodes.indexOf(before) : this.childNodes.length, 0, node)
+        node.parentNode = this
+      },
+      removeChild(node) {
+        this.childNodes.splice(this.childNodes.indexOf(node), 1)
+        node.parentNode = null
+      },
+    }
+  }
+  t.mock.method(document, 'createElement', makeNode)
+  t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => ({ ok: true, cpu: 42 }) }))
+  const container = makeNode()
+  const host = { ...makeNode(), offsetWidth: 450, offsetHeight: 379 }
+  container.appendChild(host)
+  const settings = { plate: true, platePosition: 'bottom', platePositionLocked: false, snapStrength: 200 }
+  const pet = { pos: { x: 100, y: 701 }, anchor: { h: null, v: 'bottom' } }
+  const layout = createLayout({ host, canvas: makeNode(), settings, pet, plateClearance: () => plate.verticalClearance() })
+  const plate = createPlate({
+    host, container, settings, pet, size: layout.size,
+    constrainPet() { pet.pos = layout.clampPos(pet.pos.x, pet.pos.y) },
+  })
+  t.after(plate.dispose)
+  plate.start()
+  await plate.readSample()
+  const node = container.childNodes[1]
+  assert.equal(node.style.top, '669px')
+
+  settings.platePositionLocked = true
+  plate.applySettings()
+  assert.equal(node.parentNode, host)
+  assert.equal(node.style.position, 'absolute')
+  assert.equal(pet.pos.y, 669)
+  assert.equal(layout.clampPos(100, 1000).y, 669)
+  assert.equal(pet.pos.y + parseInt(node.style.top, 10) + node.offsetHeight, window.innerHeight)
+  layout.settle()
+  assert.equal(pet.anchor.v, 'bottom')
+  assert.equal(pet.pos.y, 669)
+  host.offsetHeight = 420
+  layout.repositionForAnchor()
+  plate.follow()
+  assert.equal(pet.pos.y + parseInt(node.style.top, 10) + node.offsetHeight, window.innerHeight)
+  host.offsetHeight = window.innerHeight
+  assert.equal(layout.clampPos(100, 1000).y, -32)
+  host.offsetHeight = 420
+
+  settings.platePosition = 'top'
+  pet.pos.y = 0
+  plate.applySettings()
+  assert.equal(pet.pos.y, 32)
+  assert.equal(layout.clampPos(100, -100).y, 32)
+  assert.equal(pet.pos.y + parseInt(node.style.top, 10), 0)
+
+  settings.plate = false
+  plate.applySettings()
+  assert.equal(layout.clampPos(100, -100).y, 0)
+  settings.plate = true
+  settings.platePositionLocked = false
+  pet.pos.y = 0
+  plate.applySettings()
+  assert.equal(node.parentNode, container)
+  assert.equal(node.style.position, 'fixed')
+  assert.equal(node.style.top, '428px')
 })
 
 test('气泡工厂：API 与初始隐藏', () => {
@@ -124,6 +198,31 @@ test('状态工厂：错误/周期/到账只触发事实事件，不直接播动
   assert.deepEqual(fires, ['error'])
   state.applyState({ ...base, errors: { count: 1 }, period: 'peak', periodSeq: 1 })
   assert.deepEqual(fires, ['error', 'peak_time'])
+})
+
+test('待审核优先使用客户端的人工审批状态，旧版宿主使用事件状态', () => {
+  let interactions
+  const shown = []
+  const state = createState({
+    runtime: { setSnapshot: noop, setConditions: noop, fire: noop },
+    scheduleStartup: noop,
+    isBubbleShown: () => false,
+    getPendingInteractions: () => interactions,
+    showApproval: (approval, count) => shown.push([approval?.id, count]),
+  })
+  const pendingApprovals = [
+    { id: 'review-a', sessionId: 'a', callId: 'call-a' },
+    { id: 'review-b', sessionId: 'b', callId: 'call-b' },
+  ]
+  state.applyState({ pendingApprovals })
+  interactions = new Map([
+    ['a', { kind: 'approval', callId: 'another-call' }],
+    ['b', { kind: 'approval', callId: 'call-b', answerable: true }],
+  ])
+  state.applyState({ pendingApprovals })
+  interactions.clear()
+  state.applyState({ pendingApprovals })
+  assert.deepEqual(shown, [['review-a', 2], ['review-b', 1], [undefined, 0]])
 })
 
 test('拖拽工厂：注册 8 个全局监听并暴露状态', () => {
