@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
-  levelOf, formatPercent, formatGigabytes, formatGpuLine, buildSegments, normalizeScheme,
+  levelOf, formatPercent, formatGigabytes, buildSegments, normalizeScheme,
   PLATE_MAX_ROW_WIDTH, PLATE_FONT_SIZE,
 } from '../assets/src/ui/plate-format.js'
 import { levelOf as hostLevelOf } from '../lib/hardware.js'
@@ -19,11 +19,9 @@ test('数值格式化：百分比、内存、温度', () => {
   assert.equal(formatPercent(null), '--')
   assert.equal(formatGigabytes(2900 * 1024 * 1024), '2.8G')
   assert.equal(formatGigabytes(null), '--')
-  assert.equal(formatGpuLine({ index: 0, usage: 35, memUsed: 2900 * 1024 * 1024, memTotal: 8192 * 1024 * 1024, temp: 65 }), 'GPU0 35% 2.8/8.0G 65°C')
-  assert.equal(formatGpuLine({ index: 1, usage: 4 }), 'GPU1 4%')
 })
 
-test('buildSegments 顺序固定：CPU → GPU… → 内存', () => {
+test('buildSegments 默认只显示 CPU、内存、各 GPU 占用率', () => {
   const segments = buildSegments({
     cpu: 23.4,
     mem: { percent: 80 },
@@ -32,18 +30,26 @@ test('buildSegments 顺序固定：CPU → GPU… → 内存', () => {
       { index: 1, usage: 76 },
     ],
   })
-  assert.deepEqual(segments.map((s) => s.key), ['cpu', 'gpu0', 'gpu1', 'mem'])
-  assert.deepEqual(segments.map((s) => s.tone), ['cpu', 'gpu', 'gpu', 'mem'])
-  assert.equal(segments[0].text, 'CPU 23%')
-  assert.equal(segments[1].level, 'ok')
-  assert.equal(segments[2].level, 'warn')
-  assert.equal(segments[3].text, '内存 80%')
+  assert.deepEqual(segments.map((s) => s.key), ['cpuUsage', 'ramPercent', 'gpuUsage-0', 'gpuUsage-1'])
+  assert.deepEqual(segments.map((s) => s.text), ['CPU 23%', '内存 80%', 'GPU0 35%', 'GPU1 76%'])
+  assert.equal(segments[3].level, 'warn')
 })
 
-test('无样本时只显示 CPU / 内存占位', () => {
-  const segments = buildSegments(null)
-  assert.deepEqual(segments.map((s) => s.text), ['CPU --', '内存 --'])
-  assert.deepEqual(segments.map((s) => s.level), ['idle', 'idle'])
+test('显存、温度、频率为独立段，缺失值和未选项各自处理', () => {
+  const gb = 1024 ** 3
+  const sample = {
+    cpu: 86, cpuDetail: { clock: 3800 },
+    mem: { used: 12 * gb, total: 32 * gb, percent: 37.5 },
+    gpus: [{ index: 0, usage: 35, memUsed: 2.8 * gb, memTotal: 8 * gb, temp: 65 }],
+  }
+  const segments = buildSegments(sample, ['cpuClock', 'ramAvailable', 'gpuVram', 'gpuTemp', 'gpuFan'])
+  assert.deepEqual(segments.map((s) => s.text), ['CPU 频率 3800 MHz', '可用内存 20.0G', '显存 2.8/8.0G', 'GPU 温度 65°C'])
+  assert.deepEqual(buildSegments(sample, []), [])
+})
+
+test('无样本时隐藏挂牌读数，0% 是有效读数', () => {
+  assert.deepEqual(buildSegments(null), [])
+  assert.equal(buildSegments({ cpu: 0 })[0].text, 'CPU 0%')
 })
 
 test('主题值只接受明确 light/dark，light dark / normal 交给系统', () => {
@@ -56,6 +62,6 @@ test('主题值只接受明确 light/dark，light dark / normal 交给系统', (
 })
 
 test('挂牌排版常量保持紧凑', () => {
-  assert.equal(PLATE_MAX_ROW_WIDTH, 430)
+  assert.equal(PLATE_MAX_ROW_WIDTH, 250)
   assert.equal(PLATE_FONT_SIZE, 10.5)
 })

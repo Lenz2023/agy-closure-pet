@@ -34,6 +34,8 @@ export function saveSettings(immediate) {
       idleChatterChance: settings.idleChatterChance,
       plate: settings.plate,
       platePosition: settings.platePosition,
+      platePositionLocked: settings.platePositionLocked,
+      plateMetrics: settings.plateMetrics,
       dialogues: settings.dialogues || {},
     }))
   } catch (err) {}
@@ -56,6 +58,8 @@ export function saveSettings(immediate) {
         payload.idleChatterChance = settings.idleChatterChance
         payload.plate = settings.plate
         payload.platePosition = settings.platePosition
+        payload.platePositionLocked = settings.platePositionLocked
+        payload.plateMetrics = settings.plateMetrics
         payload.dialogues = settings.dialogues || {}
       }
       fetch(PREFIX + '/config', {

@@ -6,6 +6,28 @@
 
 import { PREFIX } from '../core/env.js'
 
+const FILE_ACTIONS = new Map([
+  ['read', '读取'],
+  ['write', '写入'],
+  ['edit', '编辑'],
+  ['apply_patch', '修改'],
+])
+
+function summarizeApproval(request) {
+  const tool = request.tool
+  const detail = String(request.detail || '').replace(/\s+/g, ' ').trim()
+  const fileAction = FILE_ACTIONS.get(tool)
+  if (fileAction) {
+    const files = tool === 'apply_patch' ? detail.split('、') : [detail]
+    const filename = files[0].split(/[\\/]/).filter(Boolean).pop()
+    return filename ? fileAction + ' ' + filename + (files.length > 1 ? ' 等文件' : '') : fileAction + '文件'
+  }
+  if (tool === 'bash' || tool === 'shell' || tool === 'exec_command') {
+    return detail ? '执行命令 · ' + detail : '执行命令'
+  }
+  return [tool ? '调用 ' + tool : '', detail].filter(Boolean).join(' · ') || '请在会话中查看请求'
+}
+
 export function createBubble(deps) {
   var getState = deps.getState
   var pet = deps.pet
@@ -17,6 +39,7 @@ export function createBubble(deps) {
   // 结构：一个 fixed 容器里放「SVG 背景（像素边框 + 硬阴影）+ 文本层」，
   // 文本用 Ark Pixel 12px 像素字体；整体 pointer-events:none，不挡下面 UI。
   var BUBBLE_FONT = '"ArkPixel12", ui-monospace, monospace'
+  var APPROVAL_FONT = '"Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif'
   // 像素字体是 12px 设计的矢量轮廓：只有按整数倍渲染才严格清晰。
   // 100% 基准：金额 48 / 降档 36 / 辅助 24（4× / 3× / 2×），整体再按 bubbleScale 缩放。
   var BUBBLE_SIZE = 24        // 辅助行（2×）
@@ -44,8 +67,13 @@ export function createBubble(deps) {
     return Math.max(1, Math.round(base * bubbleFactor()))
   }
 
+  function fontPx(size) {
+    return approval ? Math.max(12, bubblePx(size)) : bubblePx(size)
+  }
+
   /** 基准字号 → 行高（56/44/30 三档，按缩放系数取整） */
   function bubbleLineH(size) {
+    if (approval) return Math.ceil(fontPx(size) * 1.4)
     var base = size >= BUBBLE_SIZE_BIG ? 56 : (size >= BUBBLE_SIZE_MID ? 44 : BUBBLE_LINE)
     return Math.max(1, Math.round(base * bubbleFactor()))
   }
@@ -59,9 +87,12 @@ export function createBubble(deps) {
   var bubbleTailUp = false
   var bubbleHideTimer = 0
   var bubbleTickTimer = 0
+  var approval = null
+  var approvalCount = 0
 
   function hideBubble() {
     bubbleShown = false
+    approval = null
     bubbleDialogText = ''
     bubbleDialogUntil = 0
     bubbleEventRows = null
@@ -71,6 +102,7 @@ export function createBubble(deps) {
       bubbleEl.style.opacity = '0'
     }
     if (bubbleTickTimer) { clearInterval(bubbleTickTimer); bubbleTickTimer = 0 }
+    if (bubbleHideTimer) { clearTimeout(bubbleHideTimer); bubbleHideTimer = 0 }
   }
   var bubbleEventText = ''
   var bubbleEventRows = null
@@ -129,11 +161,11 @@ export function createBubble(deps) {
   // 放宽到 420（约 17 字）让常见内容单行显示，超长仍会折行兜底。
   var BUBBLE_MAX_W = 420
 
-  function measureText(text, size) {
-    var px = bubblePx(size || BUBBLE_SIZE)
+  function measureText(text, size, bold) {
+    var px = fontPx(size || BUBBLE_SIZE)
     var cv = measureText._cv || (measureText._cv = document.createElement('canvas'))
     var ctx = cv.getContext('2d')
-    ctx.font = px + 'px ' + BUBBLE_FONT
+    ctx.font = (approval && bold ? '600 ' : '') + px + 'px ' + (approval ? APPROVAL_FONT : BUBBLE_FONT)
     return ctx.measureText(text).width
   }
 
@@ -230,32 +262,29 @@ export function createBubble(deps) {
   }
 
   function renderBubble(rows, tailCenterX, tailUp) {
-    ensureFont()
+    if (!approval) ensureFont()
     ensureBubble()
-    rows = normalizeRows(rows)
-    // 折行规则：
-    //   1) 文本里显式写的换行符优先作为硬换行（调用方自己控制分行）；
-    //   2) 每段再按像素宽度软折行，避免单行把气泡拉得过宽。
-    var maxW = bubblePx(BUBBLE_MAX_W)
-    var flat = []
-    for (var li = 0; li < rows.length; li++) {
-      var row = rows[li]
-      var segments = String(row.text).split(/\r?\n/)
-      for (var si = 0; si < segments.length; si++) {
-        var parts = wrapText(segments[si], maxW, row.size)
-        for (var pi = 0; pi < parts.length; pi++) {
-          flat.push({ text: parts[pi], size: row.size, color: row.color, bold: row.bold })
+    var pad = approval ? Math.max(8, bubblePx(10)) : bubblePx(BUBBLE_PAD)
+    var maxW = approval
+      ? Math.max(1, Math.min(Math.max(208, bubblePx(320)), window.innerWidth - pad * 2 - 26))
+      : bubblePx(BUBBLE_MAX_W)
+    if (!approval) {
+      var flat = []
+      for (var row of normalizeRows(rows)) {
+        // 先按显式换行分段，再按像素宽度折行。
+        for (var segment of row.text.split(/\r?\n/)) {
+          for (var part of wrapText(segment, maxW, row.size)) flat.push({ ...row, text: part })
         }
       }
+      rows = flat
     }
-    rows = flat
     var widest = 0
     var totalH = 0
     for (var i = 0; i < rows.length; i++) {
-      widest = Math.max(widest, measureText(rows[i].text, rows[i].size))
+      widest = Math.max(widest, measureText(rows[i].text, rows[i].size, rows[i].bold))
       totalH += bubbleLineH(rows[i].size)
     }
-    var pad = bubblePx(BUBBLE_PAD)
+    if (approval) widest = Math.min(widest, maxW)
     var tailH = bubblePx(TAIL_H)
     var w = Math.ceil(widest) + pad * 2 + 4
     var h = totalH + pad * 2 + tailH
@@ -274,13 +303,17 @@ export function createBubble(deps) {
 
     bubbleTextEl.style.left = (pad + 2) + 'px'
     bubbleTextEl.style.top = ((tailUp ? tailH : 0) + pad + 1) + 'px'
+    bubbleTextEl.style.width = approval ? Math.ceil(widest) + 'px' : ''
+    bubbleTextEl.style.fontFamily = approval ? APPROVAL_FONT : BUBBLE_FONT
+    bubbleTextEl.style.webkitFontSmoothing = approval ? 'auto' : 'none'
     // 逐行建 span：字号/颜色/粗细各自独立，行高按字号取整数倍
     var html = ''
     for (var ri = 0; ri < rows.length; ri++) {
       var rr = rows[ri]
-      var style = 'display:block;font-size:' + bubblePx(rr.size) + 'px;line-height:' + bubbleLineH(rr.size) + 'px'
+      var style = 'display:block;font-size:' + fontPx(rr.size) + 'px;line-height:' + bubbleLineH(rr.size) + 'px'
+      if (approval) style += ';overflow:hidden;text-overflow:ellipsis;white-space:nowrap'
       if (rr.color) style += ';color:' + rr.color
-      if (rr.bold) style += ';font-weight:700'
+      if (rr.bold) style += approval ? ';font-weight:600' : ';font-weight:700'
       html += '<span style="' + style + '">' + escapeHtml(rr.text) + '</span>'
     }
     bubbleTextEl.innerHTML = html
@@ -358,6 +391,14 @@ export function createBubble(deps) {
 
   // 气泡内容：金额行最大，其余为小字辅助行（分级排版由 bubbleTiers 开关控制）
   function bubbleLines() {
+    if (approval) {
+      var workspace = approval.workspace === 'default-workspace' ? '默认工作区' : approval.workspace
+      return [
+        { text: '正在等待博士审核' + (approvalCount > 1 ? '（' + approvalCount + ' 项）' : ''), size: 22, bold: true },
+        { text: [workspace, approval.session].filter(Boolean).join(' · '), size: 17, color: '#626b7a' },
+        { text: summarizeApproval(approval), size: 19 },
+      ]
+    }
     // 事件反馈期间**只显示反馈内容**，不掺余额/花费/峰谷
     if ((bubbleEventRows || bubbleEventText) && Date.now() < bubbleEventUntil) {
       if (bubbleEventRows) {
@@ -437,7 +478,12 @@ export function createBubble(deps) {
     left = Math.min(Math.max(8, left), Math.max(8, window.innerWidth - bubbleW - 8))
     var top = Math.round(pet.pos.y - bubbleH - 2)
     var below = top < 8
-    if (below) top = Math.round(pet.pos.y + s.h + 2)
+    var belowTop = Math.round(pet.pos.y + s.h + 2)
+    if (below) top = belowTop
+    if (approval && top + bubbleH > window.innerHeight - 8) {
+      below = window.innerHeight - belowTop > pet.pos.y
+      top = Math.min(Math.max(8, top), Math.max(8, window.innerHeight - bubbleH - 8))
+    }
     bubbleEl.style.left = left + 'px'
     bubbleEl.style.top = top + 'px'
     // 弹出动画的轴心：在桌宠上方时用底边，翻到下方时用顶边
@@ -453,7 +499,6 @@ export function createBubble(deps) {
 
   function refreshBubble() {
     if (!pet.pos) return
-    ensureFont()
     ensureBubble()
     var lines = bubbleLines()
     // 1) 先按占位尾巴量出尺寸；2) 用真实尺寸判定上下/左右；3) 用正确尾巴重画再落位
@@ -532,7 +577,7 @@ export function createBubble(deps) {
   }
 
   function showBubble(eventText, eventMs) {
-    if (!settings.bubble) return
+    if (!settings.bubble || approval) return
     ensureFont()
     var wasVisible = bubbleShown
     bubbleDialogText = ''
@@ -587,7 +632,7 @@ export function createBubble(deps) {
   }
 
   function showDialog(text, eventMs) {
-    if (!settings.bubble || !text) return
+    if (!settings.bubble || !text || approval) return
     ensureFont()
     var wasVisible = bubbleShown
     bubbleEventRows = null
@@ -644,6 +689,22 @@ export function createBubble(deps) {
     }, Math.max(700, until - Date.now()))
   }
 
+  function showApproval(request, count) {
+    if (!request || !settings.bubble) {
+      if (approval) hideBubble()
+      return
+    }
+    var changed = !approval || approval.id !== request.id
+    if (!changed && approvalCount === count) return
+    if (changed) hideBubble()
+    approval = request
+    approvalCount = count
+    bubbleMode = 'approval'
+    refreshBubble()
+    bubbleShown = true
+    if (changed) popBubbleIn()
+  }
+
   function dispose() {
     hideBubble()
     if (bubbleFollowRaf) { cancelAnimationFrame(bubbleFollowRaf); bubbleFollowRaf = 0 }
@@ -656,5 +717,5 @@ export function createBubble(deps) {
     bubbleSvg = null
   }
 
-  return { show: showBubble, dialog: showDialog, extend: extendDuration, refresh: refreshBubble, follow: followBubble, hide: hideBubble, dispose: dispose, isShown: function () { return bubbleShown } }
+  return { show: showBubble, dialog: showDialog, approval: showApproval, extend: extendDuration, refresh: refreshBubble, follow: followBubble, hide: hideBubble, dispose: dispose, isShown: function () { return bubbleShown } }
 }

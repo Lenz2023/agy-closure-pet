@@ -19,7 +19,8 @@ test('设置默认值', () => {
     mirror: 'auto', size: 1, bubble: true, bubbleScale: 100, bubbleTiers: true, snapStrength: 200, opacity: 1, sound: true, volume: 0.7,
     voice: false, voiceLang: 'zh', voiceVolume: 0.7,
     lowThreshold: 10, idleChatterMinutes: 10, idleChatterChance: 0.5,
-    plate: false, platePosition: 'bottom', dialogues: {},
+    plate: false, platePosition: 'bottom', platePositionLocked: false,
+    plateMetrics: ['cpuUsage', 'ramPercent', 'gpuUsage'], dialogues: {},
   })
   assert.ok(SIZE_MIN < SIZE_MAX)
   assert.ok(OPACITY_MIN >= 0 && OPACITY_MIN < 1)
@@ -30,15 +31,18 @@ test('normalizeSettings 接受合法字段', () => {
     mirror: 'always', size: 1.5, bubble: false, bubbleScale: 150, bubbleTiers: false, snapStrength: 200, opacity: 0.8, sound: false, volume: 0.1,
     voice: true, voiceLang: 'ja', voiceVolume: 0.4,
     lowThreshold: 25, idleChatterMinutes: 2, idleChatterChance: 0.5,
-    plate: true, platePosition: 'top', dialogues: { idle: ['你好'] },
+    plate: true, platePosition: 'top', platePositionLocked: true,
+    plateMetrics: ['gpuPower', 'cpuBusiest', 'gpuPower', 'invalid'], dialogues: { idle: ['你好'] },
   })
   assert.deepEqual(out, {
     mirror: 'always', size: 1.5, bubble: false, bubbleScale: 150, bubbleTiers: false, snapStrength: 200, opacity: 0.8, sound: false, volume: 0.1,
     voice: true, voiceLang: 'ja', voiceVolume: 0.4,
     lowThreshold: 25, idleChatterMinutes: 2, idleChatterChance: 0.5,
-    plate: true, platePosition: 'top', dialogues: { idle: ['你好'] },
+    plate: true, platePosition: 'top', platePositionLocked: true,
+    plateMetrics: ['cpuBusiest', 'gpuPower'], dialogues: { idle: ['你好'] },
   })
   assert.equal(normalizeSettings({ platePosition: 'left' }).platePosition, 'bottom')
+  assert.deepEqual(normalizeSettings({ plateMetrics: [] }).plateMetrics, [])
 })
 
 test('normalizeSettings 夹取越界值', () => {

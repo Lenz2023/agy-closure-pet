@@ -5,6 +5,7 @@
 // 面板 DOM 懒创建（第一次 open 时），关闭只是 display:none。
 
 import { SIZE_MIN, SIZE_MAX, BUBBLE_SCALE_MIN, BUBBLE_SCALE_MAX, SNAP_STRENGTH_MIN, SNAP_STRENGTH_MAX } from '../core/env.js'
+import { createPlateSettings } from './plate-settings.js'
 
 export function createPanel(deps) {
   var settings = deps.settings
@@ -22,6 +23,10 @@ export function createPanel(deps) {
   var pet = deps.pet
   var resetPosition = deps.resetPosition
   var applyPlate = deps.applyPlate
+  var plateSettings = createPlateSettings(settings, function () {
+    saveSettings(false)
+    if (applyPlate) applyPlate()
+  }, deps.readPlateSample, deps.getPlateSample)
 
   // ————————————————————— 设置面板 —————————————————————
   var panel = null
@@ -33,6 +38,7 @@ export function createPanel(deps) {
     panel.style.cssText = [
       'position:fixed', 'z-index:2147482003', 'display:none',
       'pointer-events:auto', 'min-width:196px', 'padding:10px 12px',
+      'max-height:calc(100vh - 16px)', 'box-sizing:border-box', 'overflow-y:auto',
       'border-radius:10px', 'font:12px/1.6 ui-sans-serif,system-ui,"Microsoft YaHei",sans-serif',
       'background:rgba(26,28,36,.97)', 'color:#e7eaf3',
       'border:1px solid rgba(255,255,255,.14)',
@@ -328,24 +334,39 @@ export function createPanel(deps) {
     voiceVolWrap.appendChild(voiceVolText)
     voiceVolRow.appendChild(voiceVolWrap)
 
-    // 硬件挂牌：开关 + 在桌宠上方/下方
-    var plateRow = row('硬件挂牌')
-    var plateBtn = document.createElement('button')
-    plateBtn.style.cssText = 'padding:3px 10px;border-radius:7px;border:1px solid rgba(255,255,255,.18);' +
-      'background:rgba(255,255,255,.06);color:#dfe4f0;font:inherit;cursor:pointer'
-    function syncPlateBtn() {
-      plateBtn.textContent = settings.plate ? '开' : '关'
-      plateBtn.style.background = settings.plate ? 'rgba(125,134,255,.85)' : 'rgba(255,255,255,.06)'
-      plateBtn.style.color = settings.plate ? '#fff' : '#dfe4f0'
+    function plateToggle(label, key) {
+      var toggleRow = row(label)
+      var button = document.createElement('button')
+      button.setAttribute('aria-label', label)
+      button.style.cssText = 'padding:3px 10px;border-radius:7px;border:1px solid rgba(255,255,255,.18);font:inherit;cursor:pointer'
+      function sync() {
+        var on = settings[key] === true
+        button.textContent = on ? '开' : '关'
+        button.setAttribute('aria-pressed', String(on))
+        button.style.background = on ? 'rgba(125,134,255,.85)' : 'rgba(255,255,255,.06)'
+        button.style.color = on ? '#fff' : '#dfe4f0'
+      }
+      button.addEventListener('click', function () {
+        settings[key] = !settings[key]
+        sync()
+        saveSettings(true)
+        if (applyPlate) applyPlate()
+      })
+      sync()
+      toggleRow.appendChild(button)
+      return sync
     }
-    plateBtn.addEventListener('click', function () {
-      settings.plate = !settings.plate
-      syncPlateBtn()
-      saveSettings(true)
-      if (applyPlate) applyPlate()
-    })
-    syncPlateBtn()
-    plateRow.appendChild(plateBtn)
+    var syncPlateBtn = plateToggle('硬件挂牌', 'plate')
+    var metricsRow = row('挂牌内容')
+    var metricsButton = document.createElement('button')
+    metricsButton.type = 'button'
+    metricsButton.textContent = '选择'
+    metricsButton.setAttribute('aria-label', '选择挂牌内容')
+    metricsButton.setAttribute('aria-controls', 'dsh-closure-pet-plate-settings')
+    metricsButton.setAttribute('aria-expanded', 'false')
+    metricsButton.style.cssText = 'padding:3px 10px;border-radius:7px;border:1px solid rgba(255,255,255,.18);background:rgba(125,134,255,.16);color:#dfe4f0;font:inherit;cursor:pointer'
+    metricsButton.addEventListener('click', function () { plateSettings.toggle(panel, metricsButton) })
+    metricsRow.appendChild(metricsButton)
 
     var platePosRow = row('挂牌位置')
     var platePosBox = document.createElement('span')
@@ -374,6 +395,8 @@ export function createPanel(deps) {
     syncPlatePosition()
     platePosRow.appendChild(platePosBox)
 
+    var syncPlatePositionLocked = plateToggle('固定挂牌位置', 'platePositionLocked')
+
     // 操作
     var actions = document.createElement('div')
     actions.style.cssText = 'display:flex;gap:8px;margin-top:9px'
@@ -400,6 +423,7 @@ export function createPanel(deps) {
       syncVoiceVolume: syncVoiceVolume,
       syncPlateBtn: syncPlateBtn,
       syncPlatePosition: syncPlatePosition,
+      syncPlatePositionLocked: syncPlatePositionLocked,
       slider: slider,
       sizeText: sizeText,
       snapSlider: snapSlider,
@@ -426,8 +450,14 @@ export function createPanel(deps) {
       panelApi.syncVoiceVolume()
       panelApi.syncPlateBtn()
       panelApi.syncPlatePosition()
+      panelApi.syncPlatePositionLocked()
     }
     panel.style.display = 'block'
+    reposition()
+  }
+
+  function reposition() {
+    if (!panelIsOpen()) return
     // 放在桌宠上方；下方放不下就放下方
     var s = size()
     var pw = panel.offsetWidth
@@ -437,21 +467,27 @@ export function createPanel(deps) {
     if (top < 8) top = Math.min(window.innerHeight - ph - 8, pet.pos.y + s.h + 8)
     panel.style.left = Math.round(left) + 'px'
     panel.style.top = Math.round(top) + 'px'
+    plateSettings.reposition()
   }
 
   function closePanel() {
+    plateSettings.close()
     if (panel) panel.style.display = 'none'
   }
 
   function insidePanel(target) {
-    return !!(panel && target && panel.contains(target))
+    return !!(panel && target && panel.contains(target)) || plateSettings.contains(target)
   }
 
   function dispose() {
+    plateSettings.dispose()
     if (panel && panel.parentNode) panel.parentNode.removeChild(panel)
     panel = null
     panelApi = null
   }
 
-  return { open: openPanel, close: closePanel, isOpen: panelIsOpen, contains: insidePanel, dispose: dispose }
+  return {
+    open: openPanel, close: closePanel, isOpen: panelIsOpen, contains: insidePanel,
+    reposition: reposition, updatePlateMetrics: plateSettings.update, dispose: dispose,
+  }
 }

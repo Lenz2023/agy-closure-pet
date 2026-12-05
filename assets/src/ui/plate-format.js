@@ -1,13 +1,12 @@
 // dsh-closure-pet — 硬件挂牌的纯排版逻辑（无 DOM）
 //
-// 采样 → 挂牌段：CPU 23% · GPU0 35% 2.9/8.0G 65°C · 内存 80%
-// 浏览器与 node --test 都直接 import，不碰 document。
+import { DEFAULT_PLATE_METRICS } from '../shared/protocol.js'
 
-export const PLATE_MAX_ROW_WIDTH = 430
+export const PLATE_MAX_ROW_WIDTH = 250
 export const PLATE_LINE_HEIGHT = 18
 export const PLATE_PADDING_Y = 4
 export const PLATE_PADDING_X = 8
-export const PLATE_GROUP_GAP = 12
+export const PLATE_GROUP_GAP = 10
 export const PLATE_SEGMENT_GAP = 5
 export const PLATE_DOT_SIZE = 5
 export const PLATE_FONT_SIZE = 10.5
@@ -49,46 +48,64 @@ export function formatGigabytes(bytes) {
   return (value / (1024 * 1024 * 1024)).toFixed(1) + 'G'
 }
 
-/** GPU 一段：GPU0 35% 2.9/8.0G 65°C；缺哪项就省哪项。 */
-export function formatGpuLine(gpu) {
-  const g = gpu || {}
-  const index = Number.isFinite(Number(g.index)) ? Number(g.index) : 0
-  const parts = ['GPU' + index, formatPercent(g.usage)]
-  const used = formatGigabytes(g.memUsed)
-  const total = formatGigabytes(g.memTotal)
-  if (used !== '--' && total !== '--') parts.push(used.replace(/G$/, '') + '/' + total)
-  if (Number.isFinite(Number(g.temp)) && g.temp !== null && g.temp !== undefined) {
-    parts.push(Math.round(Number(g.temp)) + '\u00b0C')
-  }
-  return parts.join(' ')
+function formatUnit(value, unit) {
+  return Number.isFinite(value) ? Math.round(value) + unit : '--'
 }
 
-/** 段顺序固定：CPU → 每张 GPU → 内存。tone 由挂牌上色使用。 */
-export function buildSegments(sample) {
+function formatPair(used, total) {
+  const left = formatGigabytes(used)
+  const right = formatGigabytes(total)
+  return left === '--' || right === '--' ? '--' : left.slice(0, -1) + '/' + right
+}
+
+function vramPercent(gpu) {
+  if (!Number.isFinite(gpu.memUsed) || !Number.isFinite(gpu.memTotal) || gpu.memTotal <= 0) return null
+  return gpu.memUsed / gpu.memTotal * 100
+}
+
+export function buildSegments(sample, metrics = DEFAULT_PLATE_METRICS) {
   const s = sample || {}
-  const segments = [{
-    key: 'cpu',
-    tone: 'cpu',
-    text: 'CPU ' + formatPercent(s.cpu),
-    level: levelOf(s.cpu),
-  }]
+  const selected = new Set(metrics)
+  const segments = []
+  function add(id, tone, label, value, percent, suffix = '') {
+    if (!selected.has(id) || value === '--') return
+    const level = percent === undefined ? 'ok' : levelOf(percent)
+    segments.push({ key: id + suffix, metric: id, tone, text: label + ' ' + value, level })
+  }
+  const cpu = s.cpuDetail || {}
+  add('cpuUsage', 'cpu', 'CPU', formatPercent(s.cpu), s.cpu)
+  add('cpuBusiest', 'cpu', '最忙逻辑核', formatPercent(cpu.busiest), cpu.busiest)
+  add('cpuClock', 'cpu', 'CPU 频率', formatUnit(cpu.clock, ' MHz'))
+  add('cpuThreads', 'cpu', '逻辑处理器', formatUnit(cpu.threads, ''))
+  add('cpuModel', 'cpu', 'CPU', cpu.model || '--')
+
+  const mem = s.mem || {}
+  const available = Number.isFinite(mem.total) && Number.isFinite(mem.used) ? mem.total - mem.used : null
+  add('ramPercent', 'mem', '内存', formatPercent(mem.percent), mem.percent)
+  add('ramUsed', 'mem', '内存', formatPair(mem.used, mem.total), mem.percent)
+  add('ramAvailable', 'mem', '可用内存', formatGigabytes(available))
+  add('ramTotal', 'mem', '内存总量', formatGigabytes(mem.total))
+
   const gpus = Array.isArray(s.gpus) ? s.gpus : []
   for (let i = 0; i < gpus.length; i++) {
     const gpu = gpus[i] || {}
-    const index = Number.isFinite(Number(gpu.index)) ? Number(gpu.index) : i
-    segments.push({
-      key: 'gpu' + index,
-      tone: 'gpu',
-      text: formatGpuLine(gpu),
-      level: levelOf(gpu.usage),
-    })
+    const index = Number.isFinite(gpu.index) ? gpu.index : i
+    const label = gpus.length > 1 ? 'GPU' + index : 'GPU'
+    const memory = gpus.length > 1 ? '显存' + index : '显存'
+    const percent = vramPercent(gpu)
+    const addGpu = (id, name, value, usage) => add(id, 'gpu', name, value, usage, '-' + index)
+    addGpu('gpuUsage', label, formatPercent(gpu.usage), gpu.usage)
+    addGpu('gpuVramPercent', memory, formatPercent(percent), percent)
+    addGpu('gpuVram', memory, formatPair(gpu.memUsed, gpu.memTotal), percent)
+    addGpu('gpuTemp', label + ' 温度', formatUnit(gpu.temp, '°C'))
+    addGpu('gpuClock', label + ' 频率', formatUnit(gpu.clock, ' MHz'))
+    addGpu('gpuMemClock', memory + '频率', formatUnit(gpu.memClock, ' MHz'))
+    addGpu('gpuMemActivity', memory + '读写', formatPercent(gpu.memActivity), gpu.memActivity)
+    addGpu('gpuPower', label + ' 功耗', formatUnit(gpu.power, ' W'))
+    addGpu('gpuPowerLimit', label + ' 功耗上限', formatUnit(gpu.powerLimit, ' W'))
+    addGpu('gpuFan', label + ' 风扇', formatPercent(gpu.fan))
+    addGpu('gpuState', label + ' 状态', gpu.state || '--')
+    addGpu('gpuModel', label, gpu.name || '--')
   }
-  const mem = s.mem && s.mem.percent !== undefined ? s.mem.percent : null
-  segments.push({
-    key: 'mem',
-    tone: 'mem',
-    text: '内存 ' + formatPercent(mem),
-    level: levelOf(mem),
-  })
   return segments
 }
